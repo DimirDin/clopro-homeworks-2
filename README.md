@@ -16,6 +16,7 @@
 | [load_balancer.tf](load_balancer.tf) | сетевой балансировщик и его healthcheck |
 | [outputs.tf](outputs.tf) | адрес балансировщика и ссылка на картинку |
 | [img/cloud.png](img/cloud.png) | картинка, которая заливается в бакет |
+| [screenshots/](screenshots) | скриншоты вывода команд |
 
 Учётные данные Terraform берутся из окружения:
 
@@ -38,6 +39,8 @@ export YC_FOLDER_ID=$(yc config get folder-id)
   и собственным HTTP healthcheck.
 
 ## terraform apply
+
+![terraform apply](screenshots/01-terraform-apply.png)
 
 ```console
 $ terraform apply -auto-approve
@@ -66,6 +69,8 @@ web_url = "http://158.160.159.137/"
 
 ## Картинка доступна из интернета
 
+![картинка в бакете](screenshots/02-bucket-object.png)
+
 ```console
 $ curl -sI https://storage.yandexcloud.net/gridin-netology-20260824/cloud.png
 HTTP/2 200
@@ -77,6 +82,8 @@ accept-ranges: bytes
 ```
 
 ## Группа ВМ и балансировщик
+
+![группа ВМ и балансировщик](screenshots/03-instance-group-lb.png)
 
 ```console
 $ yc compute instance list
@@ -103,6 +110,8 @@ attached_target_groups:
 ```
 
 ## Стартовая страница через балансировщик
+
+![балансировка запросов](screenshots/04-balancing.png)
 
 ```console
 $ curl http://158.160.159.137/
@@ -131,6 +140,8 @@ Served by <b>cl1hnjbrt1f1f1hfgn8e-yvyk
 
 ## Проверка работоспособности с удалением ВМ
 
+![проверка с удалением ВМ](screenshots/05-vm-deleted.png)
+
 Удаляем одну ВМ из группы и продолжаем опрашивать балансировщик:
 
 ```console
@@ -152,18 +163,16 @@ Served by <b>cl1hnjbrt1f1f1hfgn8e-iqah
 Группа при этом сама восстановила третий инстанс:
 
 ```console
-$ yc compute instance-group list-instances cl1hnjbrt1f1f1hfgn8e
-cl1hnjbrt1f1f1hfgn8e-yvyk RUNNING_ACTUAL
-cl1hnjbrt1f1f1hfgn8e-iqah RUNNING_ACTUAL
-cl1hnjbrt1f1f1hfgn8e-osac CREATING_INSTANCE
-...
-cl1hnjbrt1f1f1hfgn8e-osac CHECKING_HEALTH
-...
-cl1hnjbrt1f1f1hfgn8e-osac OPENING_TRAFFIC
-...
-cl1hnjbrt1f1f1hfgn8e-yvyk RUNNING_ACTUAL
-cl1hnjbrt1f1f1hfgn8e-iqah RUNNING_ACTUAL
-cl1hnjbrt1f1f1hfgn8e-osac RUNNING_ACTUAL
+$ while true; do yc compute instance-group list-instances cl1hnjbrt1f1f1hfgn8e; sleep 15; done
+RUNNING_ACTUAL,RUNNING_ACTUAL,CREATING_INSTANCE
+RUNNING_ACTUAL,RUNNING_ACTUAL,CREATING_INSTANCE
+RUNNING_ACTUAL,RUNNING_ACTUAL,CHECKING_HEALTH
+RUNNING_ACTUAL,RUNNING_ACTUAL,CHECKING_HEALTH
+RUNNING_ACTUAL,RUNNING_ACTUAL,CHECKING_HEALTH
+RUNNING_ACTUAL,RUNNING_ACTUAL,CHECKING_HEALTH
+RUNNING_ACTUAL,RUNNING_ACTUAL,OPENING_TRAFFIC
+RUNNING_ACTUAL,RUNNING_ACTUAL,OPENING_TRAFFIC
+RUNNING_ACTUAL,RUNNING_ACTUAL,RUNNING_ACTUAL
 ```
 
 Видны все стадии: пересоздание ВМ, ожидание healthcheck и только затем возврат в балансировку.
