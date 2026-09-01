@@ -1,7 +1,7 @@
 # Домашнее задание к занятию «Вычислительные мощности. Балансировщики нагрузки»
 
-Выполнено задание 1 (Yandex Cloud), пункты 1–3. Пункт 4 (Application Load Balancer)
-и задание 2 (AWS) — со звёздочкой, не выполнялись.
+Выполнено задание 1 (Yandex Cloud) целиком, пункты 1–4, включая дополнительный пункт 4
+(Application Load Balancer). Задание 2 (AWS) — со звёздочкой, не выполнялось.
 
 ## Манифесты
 
@@ -13,7 +13,8 @@
 | [iam.tf](iam.tf) | сервисные аккаунты группы ВМ и Object Storage, статический ключ доступа |
 | [storage.tf](storage.tf) | бакет Object Storage и публично доступная картинка в нём |
 | [instance_group.tf](instance_group.tf) | Instance Group из трёх ВМ с LAMP, `user_data` и проверкой состояния |
-| [load_balancer.tf](load_balancer.tf) | сетевой балансировщик и его healthcheck |
+| [load_balancer.tf](load_balancer.tf) | сетевой балансировщик и его healthcheck (п. 1.3) |
+| [alb.tf](alb.tf) | Application Load Balancer: целевая группа, backend group, роутер, ALB (п. 1.4) |
 | [outputs.tf](outputs.tf) | адрес балансировщика и ссылка на картинку |
 | [img/cloud.png](img/cloud.png) | картинка, которая заливается в бакет |
 | [screenshots/](screenshots) | скриншоты вывода команд |
@@ -36,7 +37,9 @@ export YC_FOLDER_ID=$(yc config get folder-id)
 * проверка состояния ВМ в группе — HTTP `GET /` на порт 80;
 * целевая группа `lamp-target-group`, создаваемая самой Instance Group;
 * сетевой балансировщик `lamp-nlb` типа `external` со слушателем на порту 80
-  и собственным HTTP healthcheck.
+  и собственным HTTP healthcheck;
+* Application Load Balancer `lamp-alb` с backend group, HTTP-роутером, виртуальным хостом
+  и проверкой состояния бэкендов (пункт 1.4).
 
 ## terraform apply
 
@@ -176,3 +179,176 @@ RUNNING_ACTUAL,RUNNING_ACTUAL,RUNNING_ACTUAL
 ```
 
 Видны все стадии: пересоздание ВМ, ожидание healthcheck и только затем возврат в балансировку.
+
+## Задание 1.4. Application Load Balancer
+
+Схема ресурсов ALB такая:
+
+```
+lamp-alb  ->  listener :80  ->  lamp-http-router  ->  lamp-virtual-host
+                                                          |
+                                                   lamp-backend-group
+                                                    (healthcheck GET /)
+                                                          |
+                                                  lamp-alb-target-group
+                                                    (3 ВМ инстанс-группы)
+```
+
+### Почему целевая группа ALB собирается отдельно
+
+Инстанс-группа умеет сама регистрировать свои ВМ в целевой группе балансировщика,
+но только в одной. При попытке указать сразу два блока Yandex Cloud отвечает отказом:
+
+```console
+Error: Validation failed:
+  - load_balancer_spec: Only one of (load_balancer_spec, application_load_balancer_spec) can be specified
+  - application_load_balancer_spec: Only one of (load_balancer_spec, application_load_balancer_spec) can be specified
+```
+
+Сетевой балансировщик из пункта 1.3 уже занимает этот блок, а ломать зачтённое задание
+не хотелось. Поэтому целевая группа для ALB собирается из адресов тех же самых ВМ
+через `dynamic`-блок ([alb.tf](alb.tf)):
+
+```hcl
+resource "yandex_alb_target_group" "lamp" {
+  name = "lamp-alb-target-group"
+
+  dynamic "target" {
+    for_each = yandex_compute_instance_group.lamp.instances
+
+    content {
+      subnet_id  = target.value.network_interface[0].subnet_id
+      ip_address = target.value.network_interface[0].ip_address
+    }
+  }
+}
+```
+
+Плата за это — состав целевой группы фиксируется на момент `apply`: когда инстанс-группа
+сама пересоздаст ВМ, у новой машины будет другой адрес, и целевую группу нужно освежить
+повторным `terraform apply`. Если ALB нужен как единственный балансировщик, правильнее
+отдать блок `application_load_balancer` самой инстанс-группе и удалить NLB.
+
+### terraform apply
+
+![terraform apply ALB](screenshots/06-alb-apply.png)
+
+```console
+$ terraform apply -auto-approve
+yandex_alb_http_router.lamp: Creation complete after 2s [id=ds7t1d0sppugakqem6on]
+yandex_alb_load_balancer.lamp: Creation complete after 5m42s [id=ds7bl8t74m18l1cm19uc]
+yandex_compute_instance_group.lamp: Creation complete after 2m17s [id=cl1m0k9i7trtd3dk24ql]
+yandex_alb_target_group.lamp: Creation complete after 0s [id=ds7gng0b84lm2c728mgv]
+yandex_lb_network_load_balancer.lamp: Creation complete after 4s [id=enp85eoqqfojtg4danne]
+yandex_alb_backend_group.lamp: Creation complete after 1s [id=ds7ogt4psnp6t0fr83km]
+yandex_alb_virtual_host.lamp: Creation complete after 3s [id=ds7t1d0sppugakqem6on/lamp-virtual-host]
+
+Apply complete! Resources: 15 added, 0 changed, 0 destroyed.
+
+Outputs:
+
+alb_ip = "81.26.186.88"
+alb_url = "http://81.26.186.88/"
+load_balancer_ip = "158.160.166.215"
+```
+
+Обратите внимание на время: сам ALB поднимается почти шесть минут — это нормально.
+
+### Конфигурация ALB и проверка состояния
+
+![конфигурация ALB](screenshots/07-alb-config.png)
+
+```console
+$ yc alb load-balancer get ds7bl8t74m18l1cm19uc
+name: lamp-alb
+status: ACTIVE
+listeners:
+  - name: http
+    endpoints:
+      - addresses:
+          - external_ipv4_address:
+              address: 81.26.186.88
+        ports:
+          - "80"
+    http:
+      handler:
+        http_router_id: ds7t1d0sppugakqem6on
+
+$ yc alb backend-group get ds7ogt4psnp6t0fr83km
+name: lamp-backend-group
+http:
+  backends:
+    - name: lamp-http-backend
+      port: "80"
+      target_groups:
+        target_group_ids:
+          - ds7gng0b84lm2c728mgv
+      healthchecks:
+        - timeout: 2s
+          interval: 5s
+          healthy_threshold: "2"
+          unhealthy_threshold: "3"
+          http:
+            path: /
+```
+
+Проверка состояния отрабатывает — все три бэкенда в статусе `HEALTHY`:
+
+![состояние бэкендов ALB](screenshots/08-alb-target-states.png)
+
+```console
+$ yc alb load-balancer target-states ds7bl8t74m18l1cm19uc       --backend-group-id ds7ogt4psnp6t0fr83km --target-group-id ds7gng0b84lm2c728mgv
+- status:
+    zone_statuses:
+      - zone_id: ru-central1-a
+        status: HEALTHY
+  target:
+    ip_address: 192.168.30.21
+    subnet_id: e9bghsj0ofdnod5tb5hc
+- status:
+    zone_statuses:
+      - zone_id: ru-central1-a
+        status: HEALTHY
+  target:
+    ip_address: 192.168.30.6
+    subnet_id: e9bghsj0ofdnod5tb5hc
+- status:
+    zone_statuses:
+      - zone_id: ru-central1-a
+        status: HEALTHY
+  target:
+    ip_address: 192.168.30.10
+    subnet_id: e9bghsj0ofdnod5tb5hc
+```
+
+### ALB отдаёт страницу и балансирует
+
+![балансировка через ALB](screenshots/09-alb-balancing.png)
+
+```console
+$ curl http://81.26.186.88/
+<html>
+  <head><meta charset="utf-8"><title>LAMP in Yandex Cloud</title></head>
+  <body>
+    <h1>Netology LAMP</h1>
+    <p>Served by <b>cl1m0k9i7trtd3dk24ql-yzix</b></p>
+    <p><a href="https://storage.yandexcloud.net/gridin-netology-20260824/cloud.png">Picture in Object Storage</a></p>
+    <img src="https://storage.yandexcloud.net/gridin-netology-20260824/cloud.png" width="320">
+  </body>
+</html>
+
+$ for i in $(seq 1 12); do curl -s http://81.26.186.88/ | grep -o 'Served by <b>[^<]*'; done | sort | uniq -c
+   4 Served by <b>cl1m0k9i7trtd3dk24ql-epok
+   4 Served by <b>cl1m0k9i7trtd3dk24ql-yfin
+   4 Served by <b>cl1m0k9i7trtd3dk24ql-yzix
+```
+
+Ровно по четыре запроса на каждую из трёх ВМ. Сетевой балансировщик из пункта 1.3
+при этом продолжает работать параллельно:
+
+```console
+$ for i in $(seq 1 3); do curl -s http://158.160.166.215/ | grep -o 'Served by <b>[^<]*'; done
+Served by <b>cl1m0k9i7trtd3dk24ql-yfin
+Served by <b>cl1m0k9i7trtd3dk24ql-epok
+Served by <b>cl1m0k9i7trtd3dk24ql-epok
+```
